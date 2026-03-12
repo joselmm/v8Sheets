@@ -1,0 +1,33 @@
+{
+  "name": "v8sheets",
+  "version": "0.0.1",
+  "description": "es un proyecto que permite hacer las cuatro operaciones basicas de una db (CRUD) en google sheets",
+  "main": "app.js",
+  "scripts": {
+    "test": "node index.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/joselmm/v8Sheets.git"
+  },
+  "keywords": [
+    "sheets",
+    "google",
+    "api",
+    "db",
+    "crud"
+  ],
+  "author": "joselmm",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/joselmm/v8Sheets/issues"
+  },
+  "homepage": "https://github.com/joselmm/v8Sheets#readme",
+  "dependencies": {
+    "async-mutex": "^0.5.0",
+    "cors": "^2.8.6",
+    "dotenv": "^17.3.1",
+    "express": "^5.2.1",
+    "googleapis": "^171.4.0"
+  }
+}
