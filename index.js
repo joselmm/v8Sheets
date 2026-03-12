@@ -68,5 +68,27 @@ app.get('/', async (req, res) => {
   res.json(response);
 });
 
+
+// Endpoint para recibir el ping
+app.get('/keep-alive', (req, res) => {
+  res.status(200).send('Engine Alive');
+});
+
+// Función de auto-llamada
+const keepAlive = async () => {
+  const URL = process.env.PING; // ⚠️ REEMPLAZA CON TU URL REAL
+  try {
+    const response = await fetch(URL);
+    if (response.ok) {
+      console.log(`[${new Date().toLocaleTimeString()}] Keep-alive: Status OK`);
+    }
+  } catch (error) {
+    console.error('Keep-alive failed:', error.message);
+  }
+};
+
+// Ejecutar cada 13 minutos para estar seguros
+setInterval(keepAlive, 13 * 60 * 1000);
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`🚀 GridLock Engine operativo en puerto ${PORT}`));
