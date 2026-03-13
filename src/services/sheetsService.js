@@ -66,16 +66,99 @@ async function ejecutarAction(cuerpoSolicitud, sheetsAPI, driveAPI) {
   const spreadsheetId = cuerpoSolicitud.queryParameters.spreadSheetId;
   const action = cuerpoSolicitud.action;
 
-  // 1. Obtenemos datos (Pasando driveAPI)
+  // 1. Obtenemos datos (Pasando driveAPI para el cache)
   const infoInicial = await obtenerArraysDeHoja(cuerpoSolicitud.queryParameters, sheetsAPI, driveAPI);
 
-  // ... (Aquí extraes headersArray, dataArray, etc., igual que en tu código) ...
   const { sheetName, headersArray, dataArray, dataDisplayArray, dataFormulasArray, firstRowRangeFormat } = infoInicial;
   let dataObject = convertirDataArrayAObjeto(dataArray, firstRowRangeFormat);
   let dataDisplayObject = convertirDisplayDataArrayAObjeto(dataDisplayArray);
   let formulasObjectArray = convertirFormulasArrayAObjeto(headersArray, dataFormulasArray, 1);
 
-  // ... (Tu lógica de switch action ADD, UPDATE, DELETE igual) ...
+  // --- HELPER INTERNO: procesarCondicion ---
+  // IMPORTANTE: Definirla aquí para que las acciones puedan usarla
+  const procesarCondicion = (rowObject, condition) => {
+    let tempCondition = condition;
+    const headerRegex = /@[^@ \n]+@/g;
+    const headersOfCondition = condition.match(headerRegex) || [];
+    headersOfCondition.forEach(tag => {
+      const headerName = tag.replace(/@/g, "");
+      tempCondition = tempCondition.split(tag).join(`rowObject['${headerName}']`);
+    });
+    try { return eval(tempCondition); } catch (e) { return false; }
+  };
+
+  // --- LÓGICA DE ACCIONES RESTAURADA ---
+  if (action === "GET_IF") {
+    let resultData = [], resultDisplay = [], resultFormulas = [];
+    dataObject.forEach((row, i) => {
+      const payload = cuerpoSolicitud.payload || [null];
+      let match = false;
+      payload.forEach(P => {
+        if (procesarCondicion(row, cuerpoSolicitud.condition)) match = true;
+      });
+
+      if (match) {
+        resultData.push(row);
+        resultDisplay.push(dataDisplayObject[i]);
+        resultFormulas.push(formulasObjectArray[i]);
+      }
+    });
+    return { dataObject: resultData, dataDisplayObject: resultDisplay, formulasObjectArray: resultFormulas };
+  }
+
+  if (action === "ADD") {
+    const rowsToAdd = cuerpoSolicitud.payload.map(item =>
+      headersArray.map(header => {
+        let val = item[header] !== undefined ? item[header] : "";
+        return (typeof val === 'string' && dateRegex.test(val)) ? new Date(val) : val;
+      })
+    );
+    await sheetsAPI.spreadsheets.values.append({
+      spreadsheetId,
+      range: `${sheetName}!A1`,
+      valueInputOption: 'USER_ENTERED',
+      requestBody: { values: rowsToAdd }
+    });
+  }
+
+  else if (action === "UPDATE_IF" || action === "DELETE_IF") {
+    if (action === "DELETE_IF") {
+      dataObject = dataObject.filter(row => {
+        let matches = false;
+        (cuerpoSolicitud.payload || [null]).forEach(P => {
+          if (procesarCondicion(row, cuerpoSolicitud.condition)) matches = true;
+        });
+        return !matches;
+      });
+    } else {
+      // Lógica de UPDATE_IF
+      dataObject.forEach(row => {
+        cuerpoSolicitud.payload.forEach(P => {
+          if (procesarCondicion(row, cuerpoSolicitud.condition)) {
+            Object.keys(P).forEach(key => {
+              if (row.hasOwnProperty(key)) row[key] = P[key];
+            });
+          }
+        });
+      });
+    }
+
+    await sheetsAPI.spreadsheets.values.clear({ spreadsheetId, range: `${sheetName}!A:ZZ` });
+
+    const arrayToWrite = [headersArray, ...dataObject.map(obj =>
+      headersArray.map(header => {
+        let val = obj[header];
+        return (typeof val === 'string' && dateRegex.test(val)) ? new Date(val) : val;
+      })
+    )];
+
+    await sheetsAPI.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${sheetName}!A1`,
+      valueInputOption: 'USER_ENTERED',
+      requestBody: { values: arrayToWrite }
+    });
+  }
 
   // --- PUNTO CLAVE: INVALIDAR CACHE ---
   if (action !== "GET_IF") {
@@ -83,8 +166,8 @@ async function ejecutarAction(cuerpoSolicitud, sheetsAPI, driveAPI) {
     delete cacheGlobalSS[spreadsheetId];
   }
 
-  // 2. Volver a leer (Pasando driveAPI)
-  console.log(`Re-leyendo hoja ${sheetName} tras acción ${action}...`);
+  // 2. Volver a leer (Pasando driveAPI para refrescar el cache limpio)
+  console.log(`✅ Re-leyendo hoja ${sheetName} tras acción ${action}...`);
   return await devolverTodosLosDatos(cuerpoSolicitud.queryParameters, sheetsAPI, driveAPI);
 }
 
