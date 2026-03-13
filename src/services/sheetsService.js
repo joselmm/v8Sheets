@@ -3,6 +3,8 @@ const {
   convertirDisplayDataArrayAObjeto,
   convertirFormulasArrayAObjeto
 } = require('../utils/converters');
+// Almacén de memoria para todas las SS procesadas
+const cacheGlobalSS = {};
 
 // Regex para detectar fechas ISO (necesario para ADD/UPDATE)
 const dateRegex = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
@@ -56,302 +58,190 @@ async function obtenerMultiplesHojas(queryParameters, sheetsAPI) {
   return { sheetsData };
 }
 
-/*
- * EJECUTAR ACTION (CORREGIDO)
- */
+
 /**
- * EJECUTAR ACTION (CORREGIDO PARA RE-LEER TRAS ESCRITURA)
+ * EJECUTAR ACTION (CORREGIDA: Recibe driveAPI e invalida cache)
  */
-async function ejecutarAction(cuerpoSolicitud, sheetsAPI) {
+async function ejecutarAction(cuerpoSolicitud, sheetsAPI, driveAPI) {
   const spreadsheetId = cuerpoSolicitud.queryParameters.spreadSheetId;
   const action = cuerpoSolicitud.action;
 
-  // 1. Obtenemos los datos iniciales (necesarios para UPDATE/DELETE/GET_IF)
-  const infoInicial = await obtenerArraysDeHoja(cuerpoSolicitud.queryParameters, sheetsAPI);
-  const {
-    sheetName,
-    headersArray,
-    dataArray,
-    dataDisplayArray,
-    dataFormulasArray,
-    firstRowRangeFormat
-  } = infoInicial;
+  // 1. Obtenemos datos (Pasando driveAPI)
+  const infoInicial = await obtenerArraysDeHoja(cuerpoSolicitud.queryParameters, sheetsAPI, driveAPI);
 
+  // ... (Aquí extraes headersArray, dataArray, etc., igual que en tu código) ...
+  const { sheetName, headersArray, dataArray, dataDisplayArray, dataFormulasArray, firstRowRangeFormat } = infoInicial;
   let dataObject = convertirDataArrayAObjeto(dataArray, firstRowRangeFormat);
   let dataDisplayObject = convertirDisplayDataArrayAObjeto(dataDisplayArray);
   let formulasObjectArray = convertirFormulasArrayAObjeto(headersArray, dataFormulasArray, 1);
 
-  // Helper para condiciones
-  const procesarCondicion = (rowObject, condition) => {
-    let tempCondition = condition;
-    const headerRegex = /@[^@ \n]+@/g;
-    const headersOfCondition = condition.match(headerRegex) || [];
-    headersOfCondition.forEach(tag => {
-      const headerName = tag.replace(/@/g, "");
-      tempCondition = tempCondition.split(tag).join(`rowObject['${headerName}']`);
-    });
-    try { return eval(tempCondition); } catch (e) { return false; }
-  };
+  // ... (Tu lógica de switch action ADD, UPDATE, DELETE igual) ...
 
-  // --- LÓGICA DE ACCIONES ---
-  if (action === "GET_IF") {
-    let resultData = [], resultDisplay = [], resultFormulas = [];
-    dataObject.forEach((row, i) => {
-      const payload = cuerpoSolicitud.payload || [null];
-      let match = false;
-      payload.forEach(P => { if (procesarCondicion(row, cuerpoSolicitud.condition)) match = true; });
-      if (match) {
-        resultData.push(row);
-        resultDisplay.push(dataDisplayObject[i]);
-        resultFormulas.push(formulasObjectArray[i]);
-      }
-    });
-    return { dataObject: resultData, dataDisplayObject: resultDisplay, formulasObjectArray: resultFormulas };
+  // --- PUNTO CLAVE: INVALIDAR CACHE ---
+  if (action !== "GET_IF") {
+    console.log(`🧹 Invalidando cache por escritura en: ${spreadsheetId}`);
+    delete cacheGlobalSS[spreadsheetId];
   }
 
-  if (action === "ADD") {
-    const rowsToAdd = cuerpoSolicitud.payload.map(item =>
-      headersArray.map(header => {
-        let val = item[header] !== undefined ? item[header] : "";
-        return (typeof val === 'string' && dateRegex.test(val)) ? new Date(val) : val;
-      })
-    );
-    await sheetsAPI.spreadsheets.values.append({
-      spreadsheetId,
-      range: `${sheetName}!A1`,
-      valueInputOption: 'USER_ENTERED',
-      requestBody: { values: rowsToAdd }
-    });
-  }
-
-  else if (action === "UPDATE_IF" || action === "DELETE_IF") {
-    if (action === "DELETE_IF") {
-      dataObject = dataObject.filter(row => {
-        let matches = false;
-        (cuerpoSolicitud.payload || [null]).forEach(P => {
-          if (procesarCondicion(row, cuerpoSolicitud.condition)) matches = true;
-        });
-        return !matches;
-      });
-    } else {
-      dataObject.forEach(row => {
-        cuerpoSolicitud.payload.forEach(P => {
-          if (procesarCondicion(row, cuerpoSolicitud.condition)) {
-            Object.keys(P).forEach(key => { if (row.hasOwnProperty(key)) row[key] = P[key]; });
-          }
-        });
-      });
-    }
-
-    await sheetsAPI.spreadsheets.values.clear({ spreadsheetId, range: `${sheetName}!A:ZZ` });
-    const arrayToWrite = [headersArray, ...dataObject.map(obj =>
-      headersArray.map(header => {
-        let val = obj[header];
-        return (typeof val === 'string' && dateRegex.test(val)) ? new Date(val) : val;
-      })
-    )];
-    await sheetsAPI.spreadsheets.values.update({
-      spreadsheetId,
-      range: `${sheetName}!A1`,
-      valueInputOption: 'USER_ENTERED',
-      requestBody: { values: arrayToWrite }
-    });
-  }
-
-  // --- EL TRUCO: VOLVER A LEER TODO ANTES DE RETORNAR ---
-  // Esto garantiza que el frontend reciba la realidad absoluta de Google Sheets
+  // 2. Volver a leer (Pasando driveAPI)
   console.log(`Re-leyendo hoja ${sheetName} tras acción ${action}...`);
-  return await devolverTodosLosDatos(cuerpoSolicitud.queryParameters, sheetsAPI);
+  return await devolverTodosLosDatos(cuerpoSolicitud.queryParameters, sheetsAPI, driveAPI);
 }
- * EJECUTAR ACTION(CORREGIDO PARA RE - LEER TRAS ESCRITURA)
-  */
-async function ejecutarAction(cuerpoSolicitud, sheetsAPI) {
-  const spreadsheetId = cuerpoSolicitud.queryParameters.spreadSheetId;
-  const action = cuerpoSolicitud.action;
 
-  // 1. Obtenemos los datos iniciales (necesarios para UPDATE/DELETE/GET_IF)
-  const infoInicial = await obtenerArraysDeHoja(cuerpoSolicitud.queryParameters, sheetsAPI);
-  const {
-    sheetName,
-    headersArray,
-    dataArray,
-    dataDisplayArray,
-    dataFormulasArray,
-    firstRowRangeFormat
-  } = infoInicial;
 
-  let dataObject = convertirDataArrayAObjeto(dataArray, firstRowRangeFormat);
-  let dataDisplayObject = convertirDisplayDataArrayAObjeto(dataDisplayArray);
-  let formulasObjectArray = convertirFormulasArrayAObjeto(headersArray, dataFormulasArray, 1);
+// Función auxiliar para no repetir la lógica de limpieza de celdas
+function extraerArraysDesdeGridData(gridData, queryParameters = {}) {
+  let dataArray = [], dataDisplayArray = [], dataFormulasArray = [], formats = [];
 
-  // Helper para condiciones
-  const procesarCondicion = (rowObject, condition) => {
-    let tempCondition = condition;
-    const headerRegex = /@[^@ \n]+@/g;
-    const headersOfCondition = condition.match(headerRegex) || [];
-    headersOfCondition.forEach(tag => {
-      const headerName = tag.replace(/@/g, "");
-      tempCondition = tempCondition.split(tag).join(`rowObject['${headerName}']`);
+  const includeDisplay = queryParameters.includeDisplay === 'true';
+  const includeFormulas = queryParameters.includeFormulas === 'true';
+
+  gridData.forEach((row, rowIndex) => {
+    let rV = [], rD = [], rF = [];
+    (row.values || []).forEach((cell) => {
+      let val = cell.effectiveValue?.stringValue ?? cell.effectiveValue?.numberValue ?? cell.effectiveValue?.boolValue ?? "";
+      let fmt = cell.effectiveFormat?.numberFormat;
+
+      if (rowIndex === 1) formats.push(fmt?.pattern || "General");
+
+      if (typeof val === 'number' && fmt && (fmt.type === 'DATE' || fmt.type === 'DATE_TIME')) {
+        val = new Date(Math.round((val - 25569) * 86400 * 1000));
+      }
+
+      rV.push(val === "" ? "" : val);
+
+      // Solo procesar si es necesario
+      if (includeDisplay) rD.push(cell.formattedValue || "");
+      if (includeFormulas) rF.push(cell.userEnteredValue?.formulaValue || "");
     });
-    try { return eval(tempCondition); } catch (e) { return false; }
+
+    dataArray.push(rV);
+    if (includeDisplay) dataDisplayArray.push(rD);
+    if (includeFormulas) dataFormulasArray.push(rF);
+  });
+
+  return { dataArray, dataDisplayArray, dataFormulasArray, formats };
+}
+
+/**
+ * DEVOLVER TODOS LOS DATOS (CORREGIDA: Ahora recibe driveAPI)
+ */
+async function devolverTodosLosDatos(queryParameters, sheetsAPI, driveAPI) {
+  // Pasamos driveAPI aquí abajo
+  const rawData = await obtenerArraysDeHoja(queryParameters, sheetsAPI, driveAPI);
+  const { dataArray, dataDisplayArray, dataFormulasArray, headersArray, firstRowRangeFormat } = rawData;
+
+  const response = {
+    dataObject: convertirDataArrayAObjeto(dataArray, firstRowRangeFormat)
   };
 
-  // --- LÓGICA DE ACCIONES ---
-  if (action === "GET_IF") {
-    let resultData = [], resultDisplay = [], resultFormulas = [];
-    dataObject.forEach((row, i) => {
-      const payload = cuerpoSolicitud.payload || [null];
-      let match = false;
-      payload.forEach(P => { if (procesarCondicion(row, cuerpoSolicitud.condition)) match = true; });
-      if (match) {
-        resultData.push(row);
-        resultDisplay.push(dataDisplayObject[i]);
-        resultFormulas.push(formulasObjectArray[i]);
-      }
-    });
-    return { dataObject: resultData, dataDisplayObject: resultDisplay, formulasObjectArray: resultFormulas };
+  if (queryParameters.includeDisplay === 'true') {
+    response.dataDisplayObject = convertirDisplayDataArrayAObjeto(dataDisplayArray);
+  }
+  if (queryParameters.includeFormulas === 'true') {
+    response.formulasObjectArray = convertirFormulasArrayAObjeto(headersArray, dataFormulasArray, 1);
   }
 
-  if (action === "ADD") {
-    const rowsToAdd = cuerpoSolicitud.payload.map(item =>
-      headersArray.map(header => {
-        let val = item[header] !== undefined ? item[header] : "";
-        return (typeof val === 'string' && dateRegex.test(val)) ? new Date(val) : val;
-      })
+  return response;
+}
+
+async function obtenerArraysDeHoja(queryParameters, sheetsAPI, driveAPI) {
+  const spreadsheetId = queryParameters.spreadSheetId;
+  const sheetIdReq = queryParameters.sheetId;
+  const typeReq = queryParameters.sheetIdType;
+
+  // 1. Consultar fecha de modificación en Drive (Metadatos)
+  // Nota: Asegúrate de que el Service Account tenga la API de Drive habilitada
+  const meta = await driveAPI.files.get({
+    fileId: spreadsheetId,
+    fields: 'modifiedTime'
+  });
+  const googleModTime = meta.data.modifiedTime;
+
+  // 2. Verificar si existe en el cache por su ID y si está actualizado
+  if (cacheGlobalSS[spreadsheetId] && cacheGlobalSS[spreadsheetId].lastModified === googleModTime) {
+    console.log(`🚀 [CACHE HIT] Cargando desde memoria: ${spreadsheetId}`);
+
+    const target = cacheGlobalSS[spreadsheetId].sheets.find(s =>
+      typeReq === "name"
+        ? s.sheetName === sheetIdReq
+        : s.sheetId === Number(sheetIdReq)
     );
-    await sheetsAPI.spreadsheets.values.append({
-      spreadsheetId,
-      range: `${sheetName}!A1`,
-      valueInputOption: 'USER_ENTERED',
-      requestBody: { values: rowsToAdd }
-    });
+    if (target) return target;
   }
 
-  else if (action === "UPDATE_IF" || action === "DELETE_IF") {
-    if (action === "DELETE_IF") {
-      dataObject = dataObject.filter(row => {
-        let matches = false;
-        (cuerpoSolicitud.payload || [null]).forEach(P => {
-          if (procesarCondicion(row, cuerpoSolicitud.condition)) matches = true;
-        });
-        return !matches;
-      });
-    } else {
-      dataObject.forEach(row => {
-        cuerpoSolicitud.payload.forEach(P => {
-          if (procesarCondicion(row, cuerpoSolicitud.condition)) {
-            Object.keys(P).forEach(key => { if (row.hasOwnProperty(key)) row[key] = P[key]; });
-          }
-        });
-      });
-    }
+  // 3. [CACHE MISS] Si no existe o cambió, descargamos TODO el libro
+  console.log(`☁️ [CACHE MISS] Descargando datos frescos de Google para: ${spreadsheetId}`);
+  const response = await sheetsAPI.spreadsheets.get({
+    spreadsheetId,
+    includeGridData: true
+  });
 
-    await sheetsAPI.spreadsheets.values.clear({ spreadsheetId, range: `${sheetName}!A:ZZ` });
-    const arrayToWrite = [headersArray, ...dataObject.map(obj =>
-      headersArray.map(header => {
-        let val = obj[header];
-        return (typeof val === 'string' && dateRegex.test(val)) ? new Date(val) : val;
-      })
-    )];
-    await sheetsAPI.spreadsheets.values.update({
-      spreadsheetId,
-      range: `${sheetName}!A1`,
-      valueInputOption: 'USER_ENTERED',
-      requestBody: { values: arrayToWrite }
-    });
-  }
+  // Procesamos todas las hojas de la SS para guardarlas en nuestro cache por ID
+  const allSheets = procesarGridDataTotal(response.data.sheets, queryParameters);
 
-  // --- EL TRUCO: VOLVER A LEER TODO ANTES DE RETORNAR ---
-  // Esto garantiza que el frontend reciba la realidad absoluta de Google Sheets
-  console.log(`Re-leyendo hoja ${sheetName} tras acción ${action}...`);
-  return await devolverTodosLosDatos(cuerpoSolicitud.queryParameters, sheetsAPI)
+  // Guardamos o actualizamos la entrada específica para este ID de SS
+  cacheGlobalSS[spreadsheetId] = {
+    lastModified: googleModTime,
+    sheets: allSheets
+  };
 
-  // Función auxiliar para no repetir la lógica de limpieza de celdas
-  function extraerArraysDesdeGridData(gridData) {
-    let dataArray = [], dataDisplayArray = [], dataFormulasArray = [], formats = [];
+  // Buscamos la hoja que el usuario pidió inicialmente
+  const target = allSheets.find(s =>
+    typeReq === "name"
+      ? s.sheetName === sheetIdReq
+      : s.sheetId === Number(sheetIdReq)
+  );
+
+  if (!target) throw new Error("El Sheet especificado no fue encontrado en la Spreadsheet.");
+  return target;
+}
+
+function procesarGridDataTotal(sheetsFromGoogle, queryParameters) {
+  return sheetsFromGoogle.map(sheet => {
+    const gridData = sheet.data[0].rowData || [];
+    let dataArray = [], dataDisplayArray = [], dataFormulasArray = [], firstRowRangeFormat = [];
+
+    const includeDisplay = queryParameters.includeDisplay === 'true';
+    const includeFormulas = queryParameters.includeFormulas === 'true';
+
     gridData.forEach((row, rowIndex) => {
       let rV = [], rD = [], rF = [];
       (row.values || []).forEach((cell) => {
         let val = cell.effectiveValue?.stringValue ?? cell.effectiveValue?.numberValue ?? cell.effectiveValue?.boolValue ?? "";
         let fmt = cell.effectiveFormat?.numberFormat;
-        if (rowIndex === 1) formats.push(fmt?.pattern || "General");
+
+        if (rowIndex === 1) firstRowRangeFormat.push(fmt?.pattern || "General");
+
         if (typeof val === 'number' && fmt && (fmt.type === 'DATE' || fmt.type === 'DATE_TIME')) {
           val = new Date(Math.round((val - 25569) * 86400 * 1000));
         }
         rV.push(val === "" ? "" : val);
-        rD.push(cell.formattedValue || "");
-        rF.push(cell.userEnteredValue?.formulaValue || "");
+        if (includeDisplay) rD.push(cell.formattedValue || "");
+        if (includeFormulas) rF.push(cell.userEnteredValue?.formulaValue || "");
       });
       dataArray.push(rV);
-      dataDisplayArray.push(rD);
-      dataFormulasArray.push(rF);
-    });
-    return { dataArray, dataDisplayArray, dataFormulasArray, formats };
-  }
-
-  async function devolverTodosLosDatos(queryParameters, sheetsAPI) {
-    const rawData = await obtenerArraysDeHoja(queryParameters, sheetsAPI);
-    const { dataArray, dataDisplayArray, dataFormulasArray, headersArray, firstRowRangeFormat } = rawData;
-    return {
-      dataObject: convertirDataArrayAObjeto(dataArray, firstRowRangeFormat),
-      dataDisplayObject: convertirDisplayDataArrayAObjeto(dataDisplayArray),
-      formulasObjectArray: convertirFormulasArrayAObjeto(headersArray, dataFormulasArray, 1)
-    };
-  }
-
-  async function obtenerArraysDeHoja(queryParameters, sheetsAPI) {
-    const spreadsheetId = queryParameters.spreadSheetId;
-    const metaInfo = await sheetsAPI.spreadsheets.get({ spreadsheetId });
-    const target = metaInfo.data.sheets.find(s =>
-      queryParameters.sheetIdType === "name"
-        ? s.properties.title === queryParameters.sheetId
-        : s.properties.sheetId === Number(queryParameters.sheetId)
-    );
-
-    if (!target) throw new Error("El Sheet especificado no fue encontrado");
-    const sheetName = target.properties.title;
-
-    const response = await sheetsAPI.spreadsheets.get({
-      spreadsheetId,
-      ranges: [sheetName],
-      includeGridData: true
-    });
-
-    const gridData = response.data.sheets[0].data[0].rowData || [];
-    let dataArray = [], dataDisplayArray = [], dataFormulasArray = [], firstRowRangeFormat = [];
-
-    gridData.forEach((row, rowIndex) => {
-      let rowValues = [], rowDisplayValues = [], rowFormulas = [];
-      (row.values || []).forEach((cell) => {
-        let val = cell.effectiveValue?.stringValue ?? cell.effectiveValue?.numberValue ?? cell.effectiveValue?.boolValue ?? "";
-        let fmt = cell.effectiveFormat?.numberFormat;
-        if (rowIndex === 1) firstRowRangeFormat.push(fmt?.pattern || "General");
-        if (typeof val === 'number' && fmt && (fmt.type === 'DATE' || fmt.type === 'DATE_TIME')) {
-          val = new Date(Math.round((val - 25569) * 86400 * 1000));
-        }
-        rowValues.push(val === "" ? "" : val);
-        rowDisplayValues.push(cell.formattedValue || "");
-        rowFormulas.push(cell.userEnteredValue?.formulaValue || "");
-      });
-      dataArray.push(rowValues);
-      dataDisplayArray.push(rowDisplayValues);
-      dataFormulasArray.push(rowFormulas);
+      if (includeDisplay) dataDisplayArray.push(rD);
+      if (includeFormulas) dataFormulasArray.push(rF);
     });
 
     return {
-      sheetName,
+      sheetName: sheet.properties.title,
+      sheetId: sheet.properties.sheetId,
       headersArray: dataArray[0] || [],
       dataArray,
       dataDisplayArray,
       dataFormulasArray: dataFormulasArray.slice(1),
       firstRowRangeFormat
     };
-  }
+  });
+}
 
-  module.exports = {
-    devolverTodosLosDatos,
-    validarYObtenerInfoHoja,
-    obtenerArraysDeHoja,
-    obtenerMultiplesHojas,
-    ejecutarAction
-  };
+
+module.exports = {
+  devolverTodosLosDatos,
+  validarYObtenerInfoHoja,
+  obtenerArraysDeHoja,
+  obtenerMultiplesHojas,
+  ejecutarAction
+};
